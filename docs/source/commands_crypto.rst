@@ -1128,7 +1128,8 @@ card's seed for secure export. The RSA key size is specified in the request data
      - Description
    * - RSA key size
      - 2B
-     - Big-endian RSA key size in bits (e.g. ``0x0800`` = 2048)
+     - Big-endian RSA key size in bits. Supported sizes: **2048** (``0x0800``), **3072**
+       (``0x0C00``) and **4096** (``0x1000``).
 
 **Status Words**
 
@@ -1140,8 +1141,8 @@ card's seed for secure export. The RSA key size is specified in the request data
      - Description
    * - ``0x9000``
      - Success
-   * - ``0x6A80``
-     - Invalid key size
+   * - ``0x6984``
+     - Key size is not one of 2048 / 3072 / 4096
 
 ----
 
