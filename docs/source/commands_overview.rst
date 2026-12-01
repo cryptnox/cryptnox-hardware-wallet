@@ -260,6 +260,16 @@ Data & history
      - ✓
      - ✓
      - ✗
+   * - Write Certificate
+     - Writes a certificate slot (2 public + 3 private); PUK required on every slot.
+     - ✓
+     - ✗
+     - ✓
+   * - Read Certificate
+     - Reads a certificate slot: public in the clear, private with PIN / user key.
+     - Private only
+     - Private only
+     - ✗
 
 Administration
 --------------
