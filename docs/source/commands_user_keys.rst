@@ -317,8 +317,8 @@ This challenge must then be signed by the user and submitted with P1=0x02.
 
 **P1=0x02 --- Challenge Response**
 
-The user submits the signed challenge to prove they hold the private key. The hash is not included
-in the data because the card uses the challenge it generated internally.
+The user submits the signed challenge to prove they hold the private key. The nonce (the challenge)
+is not included in the data because the card uses the challenge it generated internally.
 
 .. list-table::
    :header-rows: 1
@@ -332,7 +332,7 @@ in the data because the card uses the challenge it generated internally.
      - ``0x01``-``0x05``
    * - Signature
      - var
-     - Signature of the challenge (hash is provided by card internally)
+     - Signature of the challenge (the nonce is held by the card internally; not re-sent)
 
 On success (response = ``0x01``), this unlocks commands requiring PIN (except ``SIGN``).
 
