@@ -220,11 +220,14 @@ CHECK USER KEY
    * - ``0x80``
      - ``0xD6``
      - Mode
-     - ``0x00``
+     - Curve
      - var
      - MAC | Encrypted data
 
 **Preconditions**: Secure Channel must be opened.
+
+``P2`` is ``0x00`` for every mode except auth for sign, where it selects the curve the grant binds
+to: ``0x00`` for K1 (secp256k1), ``0x02`` for R1 (secp256r1).
 
 This command authenticates the user using a public key previously registered with
 :ref:`ADD USER KEY <cmd-add-user-key>`. A successful user key authentication is equivalent to
@@ -237,6 +240,40 @@ a PIN verification. There are two distinct authentication modes, serving differe
 2. **Challenge-Response** (P1=0x01 then P1=0x02): The user requests a random challenge from
    the card, signs it with their private key, and sends the signature back. On success, this
    unlocks all commands that normally require PIN (except ``SIGN``).
+
+Both modes are **nonce-bound and domain-separated**: the user never signs the bare hash or the
+bare challenge, but a *challenge nonce* issued by the card (via a ``P1=0x01`` request) prefixed
+with a fixed domain-separation label. For **auth for sign**, ``P2`` additionally selects the
+**curve** the grant is bound to --- ``P2=0x00`` for the K1 (secp256k1) current key, ``P2=0x02``
+for the R1 (secp256r1) current key --- and the domain label carries that curve. The value passed
+to the user's ECDSA / RSA SHA-256 signature is:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 44 56
+
+   * - Mode (P1, P2)
+     - Signed value
+   * - Challenge-Response (``P1=0x02``)
+     - ``"Cryptnox/BasicG2/general-auth/v1" || nonce``
+   * - Auth for Sign, K1 single (``P1=0x00``, ``P2=0x00``)
+     - ``"Cryptnox/BasicG2/sign-auth-k1/v1" || nonce || hash``
+   * - Auth for Sign, K1 list (``P1=0x10``, ``P2=0x00``)
+     - ``"Cryptnox/BasicG2/sign-auth-k1/v1" || nonce || count || hash1 .. hashN``
+   * - Auth for Sign, R1 single (``P1=0x00``, ``P2=0x02``)
+     - ``"Cryptnox/BasicG2/sign-auth-r1/v1" || nonce || hash``
+   * - Auth for Sign, R1 list (``P1=0x10``, ``P2=0x02``)
+     - ``"Cryptnox/BasicG2/sign-auth-r1/v1" || nonce || count || hash1 .. hashN``
+
+``nonce`` is the 32-byte challenge returned by the most recent ``P1=0x01`` request, so a
+``P1=0x01`` challenge must precede **every** authentication --- auth-for-sign included, not only
+challenge-response. The nonce is **single-use**: it is consumed by the ``P1=0x00`` / ``0x10`` /
+``0x02`` attempt whether that attempt succeeds or fails, so a captured challenge or signature
+cannot be replayed. The labels keep the contexts separate: a challenge-response assertion can
+never stand in for an auth-for-sign one (or vice versa), and a per-curve auth-for-sign grant can
+only authorize a ``SIGN`` with its own curve --- a K1 grant can never authorize an R1 signature,
+and vice versa. Ed25519 signs the full message rather than a 32-byte hash, so it has no auth-for-
+sign grant of its own.
 
 .. important::
 
@@ -317,8 +354,9 @@ This challenge must then be signed by the user and submitted with P1=0x02.
 
 **P1=0x02 --- Challenge Response**
 
-The user submits the signed challenge to prove they hold the private key. The nonce (the challenge)
-is not included in the data because the card uses the challenge it generated internally.
+The user submits a signature over ``"Cryptnox/BasicG2/general-auth/v1" || nonce`` to prove they
+hold the private key. The nonce (the challenge from the preceding ``P1=0x01`` request) is not
+included in the data because the card holds it internally.
 
 .. list-table::
    :header-rows: 1
