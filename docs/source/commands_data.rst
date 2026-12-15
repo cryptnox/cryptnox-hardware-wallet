@@ -137,9 +137,11 @@ for a total of 3600 bytes of user-defined storage. This also requires PIN or cha
 
 .. note::
 
-   When reading user data (P2>0), the command must be sent using the extended frame format header
-   to receive data larger than 256 bytes. This is required by the ISO 7816 standard for long
-   response payloads, even though the command frame itself is short.
+   When the response is larger than 256 bytes, the command must be sent using the extended frame
+   format header. This is required by the ISO 7816 standard for long response payloads, even though
+   the command frame itself is short. This applies when reading user data (P2>0) and when reading
+   the **RSA user key slot** (slot 2, P1=2): its 64-byte description plus 256-byte modulus exceed
+   256 bytes, so reading slot 2 requires the extended-length reply.
 
 ----
 

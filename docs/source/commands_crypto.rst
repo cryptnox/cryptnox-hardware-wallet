@@ -1352,7 +1352,7 @@ genuinely belongs to this card, by checking the signature against the card's cer
    * - ``0x9000``
      - Success
    * - ``0x6985``
-     - No key loaded or PIN not verified
+     - Card not seeded, no key loaded, or PIN/challenge not verified
    * - ``0x6A86``
      - Invalid P1
 

@@ -519,6 +519,10 @@ WebAuthn assertion travels with each request.
    * - ``0x6985``
      - FIDO key not registered (CredID read), ``P1=2`` sent without an active challenge
        (no prior ``P1=1``, already consumed, or invalidated by a non-allowlisted APDU)
+   * - ``0x6A86``
+     - Incorrect P1/P2. The FIDO credential-ID read (``P1=3``) requires ``P2=1``, and the
+       slot-3 authorization modes reject a stray ``P2``. These parameter combinations are now
+       refused instead of being silently accepted.
 
 ----
 
