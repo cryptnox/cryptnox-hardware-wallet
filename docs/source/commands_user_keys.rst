@@ -95,7 +95,9 @@ is fixed at 65537 (``0x010001``) and is not sent.
 
 Slot 3 is a special slot designed for FIDO2/WebAuthn authenticators. In addition to the EC public
 key, it stores the FIDO credential identifier, which is needed by the host to request an assertion
-from the external authenticator during the :ref:`CHECK USER KEY <cmd-check-user-key>` flow.
+from the external authenticator during the :ref:`CHECK USER KEY <cmd-check-user-key>` flow, and the
+hash of the relying party chosen at enrollment. The relying party is owner-defined, so the slot is
+not tied to any fixed domain.
 
 .. list-table::
    :header-rows: 1
@@ -112,13 +114,16 @@ from the external authenticator during the :ref:`CHECK USER KEY <cmd-check-user-
      - User-defined description (fixed 64 bytes)
    * - CredID length
      - 1B
-     - Length of credential ID (up to 64)
+     - Length of credential ID (16 to 128)
    * - CredID
-     - 1-64B
+     - 16-128B
      - FIDO credential identifier
    * - EC public key
      - 65B
      - EC 256r1 uncompressed (``04 | X | Y``)
+   * - RP ID hash
+     - 32B
+     - SHA-256 of the relying-party ID chosen at enrollment
    * - PUK
      - 12B
      - PUK for authorization
@@ -305,7 +310,7 @@ On success (response = ``0x01``), the ``SIGN`` command is unlocked for this spec
 **P1=0x10 --- Auth for Sign (hash list)**
 
 When multiple transactions need to be signed in one session, this mode accepts a list of up to
-4 hashes (or 3 for FIDO slot). The signed message includes a count byte followed by the
+4 hashes (or 2 for FIDO slot). The signed message includes a count byte followed by the
 concatenated hashes.
 
 .. list-table::
@@ -320,7 +325,7 @@ concatenated hashes.
      - ``0x01``-``0x05``
    * - Hash count
      - 1B
-     - Number of hashes (1--4, or 1--3 for FIDO)
+     - Number of hashes (1--4, or 1--2 for FIDO)
    * - Hash list
      - n x 32B
      - Hashes to authorize (32B each)
@@ -425,45 +430,29 @@ between the external FIDO authenticator, the host PC, and the wallet card:
 
 **FIDO Signature Format (Slot 3)**
 
-When slot 3 is used for auth-for-sign or challenge-response, the data format differs from
-EC/RSA slots because it must include the FIDO monotonic counter. The card verifies the signature
-as a WebAuthn "user verified" assertion:
+When slot 3 is used for auth-for-sign or challenge-response, the host submits a **real WebAuthn
+assertion** returned by the external authenticator, rather than a counter-based message built by
+the host. The card hashes the received ``clientDataJSON`` as-is, so any browser serialization is
+accepted. The relying party is owner-defined (set at enrollment); it is not tied to any fixed
+domain.
+
+The card verifies the signature as a WebAuthn "user verified" assertion over:
 
 .. code-block:: none
 
-   sha256(rp_id) | 0x05 | counter | sha256(clientData)
+   authenticatorData | sha256(clientDataJSON)
 
-Where ``rp_id = "cryptnox.ch"`` and ``clientData`` is a fixed JSON template:
+For the assertion to be accepted, the card additionally requires:
 
-.. code-block:: json
+- the assertion is a WebAuthn **get** whose ``challenge`` field equals
+  ``base64url(sha256(nonce | message))``, where ``nonce`` is the single-use value from the preceding
+  ``P1=0x01`` challenge request and ``message`` is the challenge of the chosen mode (the transaction
+  hash for ``P1=0x00``, the count byte and hash list for ``P1=0x10``, or empty for ``P1=0x02``);
+- the relying-party hash in ``authenticatorData`` (its first 32 bytes) matches the hash stored at
+  enrollment;
+- the **user-present** flag is set.
 
-   {
-     "type": "webauthn.get",
-     "origin": "https://cryptnox.ch",
-     "challenge": "<base64url-encoded hash>",
-     "clientExtensions": {}
-   }
-
-**FIDO auth-for-sign data format:**
-
-.. list-table::
-   :header-rows: 1
-   :widths: 25 15 60
-
-   * - Field
-     - Size
-     - Description
-   * - Hash(es)
-     - 32-97B
-     - Transaction hash(es) to authorize
-   * - Counter
-     - 4B
-     - FIDO monotonic counter
-   * - EC signature
-     - var
-     - EC 256r1 ASN.1 DER
-
-**FIDO challenge-response data format (P1=0x02):**
+**FIDO data format (all modes):**
 
 .. list-table::
    :header-rows: 1
@@ -472,14 +461,28 @@ Where ``rp_id = "cryptnox.ch"`` and ``clientData`` is a fixed JSON template:
    * - Field
      - Size
      - Description
-   * - Counter
-     - 4B
-     - FIDO monotonic counter
+   * - Message
+     - 0-65B
+     - Challenge of the mode: transaction hash (``P1=0x00``), count byte + hash list (``P1=0x10``),
+       or empty (``P1=0x02``)
+   * - authData length
+     - 2B
+     - Length of ``authenticatorData``
+   * - authData
+     - var
+     - Raw ``authenticatorData`` from the authenticator
+   * - clientData length
+     - 2B
+     - Length of ``clientDataJSON``
+   * - clientDataJSON
+     - var
+     - Raw ``clientDataJSON`` from the authenticator
    * - EC signature
      - var
      - EC 256r1 ASN.1 DER
 
-The FIDO slot is limited to 3 hashes (instead of 4) when using the hash-list mode (P1=0x10).
+The FIDO slot is limited to 2 hashes when using the hash-list mode (``P1=0x10``), because the
+WebAuthn assertion travels with each request.
 
 **Response Data (all modes except Challenge Request and CredID read)** --- 1 byte
 
