@@ -95,7 +95,9 @@ is fixed at 65537 (``0x010001``) and is not sent.
 
 Slot 3 is a special slot designed for FIDO2/WebAuthn authenticators. In addition to the EC public
 key, it stores the FIDO credential identifier, which is needed by the host to request an assertion
-from the external authenticator during the :ref:`CHECK USER KEY <cmd-check-user-key>` flow.
+from the external authenticator during the :ref:`CHECK USER KEY <cmd-check-user-key>` flow, and the
+hash of the relying party chosen at enrollment. The relying party is owner-defined, so the slot is
+not tied to any fixed domain.
 
 .. list-table::
    :header-rows: 1
@@ -112,13 +114,16 @@ from the external authenticator during the :ref:`CHECK USER KEY <cmd-check-user-
      - User-defined description (fixed 64 bytes)
    * - CredID length
      - 1B
-     - Length of credential ID (up to 64)
+     - Length of credential ID (16 to 128)
    * - CredID
-     - 1-64B
+     - 16-128B
      - FIDO credential identifier
    * - EC public key
      - 65B
      - EC 256r1 uncompressed (``04 | X | Y``)
+   * - RP ID hash
+     - 32B
+     - SHA-256 of the relying-party ID chosen at enrollment
    * - PUK
      - 12B
      - PUK for authorization
@@ -220,11 +225,14 @@ CHECK USER KEY
    * - ``0x80``
      - ``0xD6``
      - Mode
-     - ``0x00``
+     - Curve
      - var
      - MAC | Encrypted data
 
 **Preconditions**: Secure Channel must be opened.
+
+``P2`` is ``0x00`` for every mode except auth for sign, where it selects the curve the grant binds
+to: ``0x00`` for K1 (secp256k1), ``0x02`` for R1 (secp256r1).
 
 This command authenticates the user using a public key previously registered with
 :ref:`ADD USER KEY <cmd-add-user-key>`. A successful user key authentication is equivalent to
@@ -237,6 +245,40 @@ a PIN verification. There are two distinct authentication modes, serving differe
 2. **Challenge-Response** (P1=0x01 then P1=0x02): The user requests a random challenge from
    the card, signs it with their private key, and sends the signature back. On success, this
    unlocks all commands that normally require PIN (except ``SIGN``).
+
+Both modes are **nonce-bound and domain-separated**: the user never signs the bare hash or the
+bare challenge, but a *challenge nonce* issued by the card (via a ``P1=0x01`` request) prefixed
+with a fixed domain-separation label. For **auth for sign**, ``P2`` additionally selects the
+**curve** the grant is bound to --- ``P2=0x00`` for the K1 (secp256k1) current key, ``P2=0x02``
+for the R1 (secp256r1) current key --- and the domain label carries that curve. The value passed
+to the user's ECDSA / RSA SHA-256 signature is:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 44 56
+
+   * - Mode (P1, P2)
+     - Signed value
+   * - Challenge-Response (``P1=0x02``)
+     - ``"Cryptnox/BasicG2/general-auth/v1" || nonce``
+   * - Auth for Sign, K1 single (``P1=0x00``, ``P2=0x00``)
+     - ``"Cryptnox/BasicG2/sign-auth-k1/v1" || nonce || hash``
+   * - Auth for Sign, K1 list (``P1=0x10``, ``P2=0x00``)
+     - ``"Cryptnox/BasicG2/sign-auth-k1/v1" || nonce || count || hash1 .. hashN``
+   * - Auth for Sign, R1 single (``P1=0x00``, ``P2=0x02``)
+     - ``"Cryptnox/BasicG2/sign-auth-r1/v1" || nonce || hash``
+   * - Auth for Sign, R1 list (``P1=0x10``, ``P2=0x02``)
+     - ``"Cryptnox/BasicG2/sign-auth-r1/v1" || nonce || count || hash1 .. hashN``
+
+``nonce`` is the 32-byte challenge returned by the most recent ``P1=0x01`` request, so a
+``P1=0x01`` challenge must precede **every** authentication --- auth-for-sign included, not only
+challenge-response. The nonce is **single-use**: it is consumed by the ``P1=0x00`` / ``0x10`` /
+``0x02`` attempt whether that attempt succeeds or fails, so a captured challenge or signature
+cannot be replayed. The labels keep the contexts separate: a challenge-response assertion can
+never stand in for an auth-for-sign one (or vice versa), and a per-curve auth-for-sign grant can
+only authorize a ``SIGN`` with its own curve --- a K1 grant can never authorize an R1 signature,
+and vice versa. Ed25519 signs the full message rather than a 32-byte hash, so it has no auth-for-
+sign grant of its own.
 
 .. important::
 
@@ -268,7 +310,7 @@ On success (response = ``0x01``), the ``SIGN`` command is unlocked for this spec
 **P1=0x10 --- Auth for Sign (hash list)**
 
 When multiple transactions need to be signed in one session, this mode accepts a list of up to
-4 hashes (or 3 for FIDO slot). The signed message includes a count byte followed by the
+4 hashes (or 2 for FIDO slot). The signed message includes a count byte followed by the
 concatenated hashes.
 
 .. list-table::
@@ -283,7 +325,7 @@ concatenated hashes.
      - ``0x01``-``0x05``
    * - Hash count
      - 1B
-     - Number of hashes (1--4, or 1--3 for FIDO)
+     - Number of hashes (1--4, or 1--2 for FIDO)
    * - Hash list
      - n x 32B
      - Hashes to authorize (32B each)
@@ -317,8 +359,9 @@ This challenge must then be signed by the user and submitted with P1=0x02.
 
 **P1=0x02 --- Challenge Response**
 
-The user submits the signed challenge to prove they hold the private key. The hash is not included
-in the data because the card uses the challenge it generated internally.
+The user submits a signature over ``"Cryptnox/BasicG2/general-auth/v1" || nonce`` to prove they
+hold the private key. The nonce (the challenge from the preceding ``P1=0x01`` request) is not
+included in the data because the card holds it internally.
 
 .. list-table::
    :header-rows: 1
@@ -332,7 +375,7 @@ in the data because the card uses the challenge it generated internally.
      - ``0x01``-``0x05``
    * - Signature
      - var
-     - Signature of the challenge (hash is provided by card internally)
+     - Signature of the challenge (the nonce is held by the card internally; not re-sent)
 
 On success (response = ``0x01``), this unlocks commands requiring PIN (except ``SIGN``).
 
@@ -387,45 +430,29 @@ between the external FIDO authenticator, the host PC, and the wallet card:
 
 **FIDO Signature Format (Slot 3)**
 
-When slot 3 is used for auth-for-sign or challenge-response, the data format differs from
-EC/RSA slots because it must include the FIDO monotonic counter. The card verifies the signature
-as a WebAuthn "user verified" assertion:
+When slot 3 is used for auth-for-sign or challenge-response, the host submits a **real WebAuthn
+assertion** returned by the external authenticator, rather than a counter-based message built by
+the host. The card hashes the received ``clientDataJSON`` as-is, so any browser serialization is
+accepted. The relying party is owner-defined (set at enrollment); it is not tied to any fixed
+domain.
+
+The card verifies the signature as a WebAuthn "user verified" assertion over:
 
 .. code-block:: none
 
-   sha256(rp_id) | 0x05 | counter | sha256(clientData)
+   authenticatorData | sha256(clientDataJSON)
 
-Where ``rp_id = "cryptnox.ch"`` and ``clientData`` is a fixed JSON template:
+For the assertion to be accepted, the card additionally requires:
 
-.. code-block:: json
+- the assertion is a WebAuthn **get** whose ``challenge`` field equals
+  ``base64url(sha256(nonce | message))``, where ``nonce`` is the single-use value from the preceding
+  ``P1=0x01`` challenge request and ``message`` is the challenge of the chosen mode (the transaction
+  hash for ``P1=0x00``, the count byte and hash list for ``P1=0x10``, or empty for ``P1=0x02``);
+- the relying-party hash in ``authenticatorData`` (its first 32 bytes) matches the hash stored at
+  enrollment;
+- the **user-present** flag is set.
 
-   {
-     "type": "webauthn.get",
-     "origin": "https://cryptnox.ch",
-     "challenge": "<base64url-encoded hash>",
-     "clientExtensions": {}
-   }
-
-**FIDO auth-for-sign data format:**
-
-.. list-table::
-   :header-rows: 1
-   :widths: 25 15 60
-
-   * - Field
-     - Size
-     - Description
-   * - Hash(es)
-     - 32-97B
-     - Transaction hash(es) to authorize
-   * - Counter
-     - 4B
-     - FIDO monotonic counter
-   * - EC signature
-     - var
-     - EC 256r1 ASN.1 DER
-
-**FIDO challenge-response data format (P1=0x02):**
+**FIDO data format (all modes):**
 
 .. list-table::
    :header-rows: 1
@@ -434,14 +461,28 @@ Where ``rp_id = "cryptnox.ch"`` and ``clientData`` is a fixed JSON template:
    * - Field
      - Size
      - Description
-   * - Counter
-     - 4B
-     - FIDO monotonic counter
+   * - Message
+     - 0-65B
+     - Challenge of the mode: transaction hash (``P1=0x00``), count byte + hash list (``P1=0x10``),
+       or empty (``P1=0x02``)
+   * - authData length
+     - 2B
+     - Length of ``authenticatorData``
+   * - authData
+     - var
+     - Raw ``authenticatorData`` from the authenticator
+   * - clientData length
+     - 2B
+     - Length of ``clientDataJSON``
+   * - clientDataJSON
+     - var
+     - Raw ``clientDataJSON`` from the authenticator
    * - EC signature
      - var
      - EC 256r1 ASN.1 DER
 
-The FIDO slot is limited to 3 hashes (instead of 4) when using the hash-list mode (P1=0x10).
+The FIDO slot is limited to 2 hashes when using the hash-list mode (``P1=0x10``), because the
+WebAuthn assertion travels with each request.
 
 **Response Data (all modes except Challenge Request and CredID read)** --- 1 byte
 
@@ -478,6 +519,10 @@ The FIDO slot is limited to 3 hashes (instead of 4) when using the hash-list mod
    * - ``0x6985``
      - FIDO key not registered (CredID read), ``P1=2`` sent without an active challenge
        (no prior ``P1=1``, already consumed, or invalidated by a non-allowlisted APDU)
+   * - ``0x6A86``
+     - Incorrect P1/P2. The FIDO credential-ID read (``P1=3``) requires ``P2=1``, and the
+       slot-3 authorization modes reject a stray ``P2``. These parameter combinations are now
+       refused instead of being silently accepted.
 
 ----
 

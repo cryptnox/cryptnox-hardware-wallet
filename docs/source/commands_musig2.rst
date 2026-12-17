@@ -21,8 +21,11 @@ The protocol uses three commands run in sequence:
 .. note::
 
    The card is curve-fixed on secp256k1 for MuSig2. Only the wallet's k1 key (or the pinless
-   k1 key if applicable) is usable as the signing key. The card never aggregates the partial
-   signatures itself --- aggregation is the host's responsibility.
+   k1 key if applicable) is usable as the signing key, and it must be a key derived on a valid
+   signing path: the current key is subject to the same derivation-path restriction as ordinary
+   signing, so the master key (and any other path not permitted for signing) is rejected with
+   ``0x6985``. The card never aggregates the partial signatures itself --- aggregation is the
+   host's responsibility.
 
 **Protocol state machine**
 
@@ -124,7 +127,8 @@ always produce different nonce pairs.
    * - ``0x9000``
      - Success
    * - ``0x6985``
-     - PIN or user-key auth not performed, or seed not loaded
+     - PIN or user-key auth not performed, seed not loaded, or the current key is not on a
+       valid signing path (for example the master key)
 
 ----
 
@@ -307,7 +311,8 @@ must restart from a new ``NONCE GEN``.
      - Data length is not 195 bytes
    * - ``0x6985``
      - State is not WAIT_COSIGNERS, card's own key not in cosigner list, PIN/user-auth
-       not performed, or BIP-327 internal check failed (``R`` at infinity, ``a_i == 0``,
+       not performed, the current key is not on a valid signing path (for example the master
+       key), or BIP-327 internal check failed (``R`` at infinity, ``a_i == 0``,
        ``pk != secnonce[64:97]``, ``s >= n``, etc.)
    * - ``0x6F00``
      - Internal computation failure (operands out of range); the signing session is terminated on this path

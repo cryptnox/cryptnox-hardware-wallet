@@ -137,9 +137,11 @@ for a total of 3600 bytes of user-defined storage. This also requires PIN or cha
 
 .. note::
 
-   When reading user data (P2>0), the command must be sent using the extended frame format header
-   to receive data larger than 256 bytes. This is required by the ISO 7816 standard for long
-   response payloads, even though the command frame itself is short.
+   When the response is larger than 256 bytes, the command must be sent using the extended frame
+   format header. This is required by the ISO 7816 standard for long response payloads, even though
+   the command frame itself is short. This applies when reading user data (P2>0) and when reading
+   the **RSA user key slot** (slot 2, P1=2): its 64-byte description plus 256-byte modulus exceed
+   256 bytes, so reading slot 2 requires the extended-length reply.
 
 ----
 
@@ -424,11 +426,14 @@ When P1=0x00/0x10/0x20 with P2=0x00 or P2=0x01, no data is required.
 The xpub export must first be enabled using :ref:`SET PUB EXPORT <cmd-set-pub-export>` (P1=0).
 By default this capability is disabled from factory and after reset.
 
-The response approximately matches the binary serialization format defined in the BIP32 standard.
-The difference is the fingerprint is given as 32 bytes (the full SHA-256 of the parent key) instead
-of the standard 4 bytes --- the host must apply an external RIPEMD-160 computation and take the
-first 4 bytes to obtain the final BIP32 fingerprint (except for the master key, which is all zeros).
-There is no checksum, as the data is not Base58-encoded.
+The response approximately matches the binary serialization format defined in the BIP32 standard,
+with one difference: the parent fingerprint is returned as the full 32-byte ``SHA-256`` of the
+parent's compressed public key instead of the standard 4 bytes (see the table below), and there is
+no trailing checksum, as the data is not Base58-encoded.
+
+The Cryptnox SDK and CLI complete this for you: ``get_xpub`` applies the ``RIPEMD-160`` step,
+prepends the version bytes and appends the Base58Check checksum, returning a ready-to-use standard
+``xpub`` string.
 
 .. list-table::
    :header-rows: 1
@@ -445,7 +450,7 @@ There is no checksum, as the data is not Base58-encoded.
      - Derivation depth
    * - Fingerprint
      - 32B
-     - Parent key fingerprint (needs external RIPEMD-160 to get 4B)
+     - ``SHA-256`` of the parent's compressed public key (see note above)
    * - Child number
      - 4B
      - Child index
@@ -508,3 +513,136 @@ The public key can be read without PIN or secure channel in two scenarios:
      - Pinless query but current path not in the allowed range
    * - ``0x6700``
      - Current key requested with data present, or derive requested without data
+
+----
+
+.. _cmd-write-certificate:
+
+WRITE CERTIFICATE
+-----------------
+
+**Request APDU** (encrypted)
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 12 12 12 12 40
+
+   * - CLA
+     - INS
+     - P1
+     - P2
+     - LC
+     - Data
+   * - ``0x80``
+     - ``0xF0``
+     - Slot id
+     - Page
+     - var
+     - MAC | Encrypted (chunk | PUK)
+
+**Preconditions**: Secure Channel opened.
+
+The card provides **five certificate slots** for storing certificates (X509, PGP, or any opaque
+bytes), **3600 bytes each**: two **public** slots and three **private** slots. The content is
+opaque to the card.
+
+**Writing requires the PUK on every slot** --- public slots included. Neither the PIN nor a
+challenge-response grant can write a slot. The 12-byte PUK is appended to the certificate chunk
+and the PUK flag is set in P1 (bit 7). A wrong PUK answers ``0x63Cx`` (``x`` = remaining tries,
+12 per power cycle) and consumes a try; a correct PUK resets the counter. Structural errors
+(``0x6A86`` / ``0x6700`` / ``0x6985``) consume no try.
+
+P1 encodes the slot: bits 0--1 the slot index, bit 4 selects a private slot, bit 7 signals the
+appended PUK.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 60
+
+   * - Slot
+     - P1 (with PUK)
+     - Type
+   * - Public 0 / 1
+     - ``0x80`` / ``0x81``
+     - public
+   * - Private 0 / 1 / 2
+     - ``0x90`` / ``0x91`` / ``0x92``
+     - private
+
+A certificate is written in pages of up to **1200 bytes**, indexed by P2 (0 to 2), written
+sequentially from page 0 (a higher page before the previous ones are full answers ``0x6985``).
+Writing **page 0 with an empty chunk clears the slot**. The slots are erased by ``RESET`` and
+survive a power cycle.
+
+**Status Words**
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - SW
+     - Description
+   * - ``0x9000``
+     - Success
+   * - ``0x6985``
+     - Written without the PUK (PIN or challenge-response is not sufficient)
+   * - ``0x63Cx``
+     - Wrong PUK, ``x`` tries remaining
+   * - ``0x6A86``
+     - Out-of-range slot id or page index
+   * - ``0x6700``
+     - Chunk longer than 1200 bytes, or PUK flag set with data shorter than the PUK
+
+----
+
+.. _cmd-read-certificate:
+
+READ CERTIFICATE
+----------------
+
+**Request APDU**
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 12 12 12 12 40
+
+   * - CLA
+     - INS
+     - P1
+     - P2
+     - LE
+     - Data
+   * - ``0x80``
+     - ``0xF2``
+     - Slot id
+     - Page
+     - ``0x00``
+     - --
+
+**Preconditions**: none for a public slot; Secure Channel opened and PIN or challenge-response
+for a private slot.
+
+Reads a certificate slot. **Public slots** (P1 bit 4 clear) are read **in the clear**, without
+authentication, with or without a secure channel. **Private slots** (P1 bit 4 set) are read
+**inside the secure channel** after the PIN *or* a challenge-response grant; a clear read of a
+private slot, or a read without that authentication, answers ``0x6985``.
+
+The response is a stream of ``[ length (2 bytes, big-endian) | certificate bytes ]`` returned in
+pages of **255 bytes**, indexed by P2 (0 to 14). An empty slot answers ``0x9000`` with no data.
+A read past the end of the certificate answers ``0x6A86``; for a public slot this error is
+returned in the clear even over an open channel.
+
+**Status Words**
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 80
+
+   * - SW
+     - Description
+   * - ``0x9000``
+     - Success (certificate page, or empty)
+   * - ``0x6985``
+     - Private slot read in the clear, or without PIN / challenge-response
+   * - ``0x6A86``
+     - Out-of-range slot id or page index
