@@ -1377,7 +1377,7 @@ RESET
      - Data
    * - ``0x80``
      - ``0xFD``
-     - ``0x00``
+     - ``0x00`` / ``0x01``
      - ``0x00``
      - var
      - MAC | Encrypted PUK
@@ -1394,6 +1394,13 @@ the PUK can act as a PairingKey on its own.
 The reset command erases everything in the card, and makes the card as it was before the
 initialization. All data in the card will be reset, with no way to recover (except from
 seed/mnemonic recovery).
+
+**P1 values**
+
+- ``0x00`` — full reset: erase everything (the behaviour described above).
+- ``0x01`` — permanently disable reset: an irreversible latch that makes the card refuse
+  every future ``RESET``. It requires a fully seeded card and is refused while a wipe code is
+  set. Once the latch is set, any ``RESET`` returns ``0x6985``.
 
 **Request Data (plaintext)** — 12 bytes
 
@@ -1433,3 +1440,14 @@ seed/mnemonic recovery).
      - Power cycle required before new PUK attempts
    * - ``0x6A80``
      - Data length is not 12 bytes
+   * - ``0x6985``
+     - Reset is permanently disabled (the ``P1=0x01`` latch is set), or the pre-conditions for
+       ``P1=0x01`` are not met (card not seeded, or a wipe code is set)
+   * - ``0x6A86``
+     - Invalid ``P1`` (only ``0x00`` and ``0x01`` are accepted)
+
+.. note::
+
+   ``0x6982`` is reserved for the secure channel (a MAC failure aborts the channel) and is
+   never returned by this command. A ``RESET`` refused because reset is disabled returns the
+   encrypted ``0x6985`` with the anti-replay counter in sync, so the channel stays open.
