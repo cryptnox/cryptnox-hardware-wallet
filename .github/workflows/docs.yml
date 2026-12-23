@@ -1,66 +1,25 @@
-name: Build & Deploy Sphinx Docs
+name: Request a docs build from main
+
+# The published site holds every version in one deployment. It is built by
+# docs.yml on main, which builds each version branch, this one included, with
+# its PDF. A push here only asks main to rebuild, so this branch never deploys
+# an older copy of the workflow over the whole site.
 
 on:
   push:
     branches:
-      - main
-      - 'v[0-9]+.[0-9]+'
-  pull_request:
-    branches:
-      - main
       - 'v[0-9]+.[0-9]+'
   workflow_dispatch:
 
 permissions:
+  actions: write
   contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: "pages"
-  cancel-in-progress: false
 
 jobs:
-  build:
+  request-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Fetch all remote branches
-        run: git fetch --all
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Build all versions with sphinx-multiversion
-        run: sphinx-multiversion docs/source _site
-
-      - name: Add root redirect to latest version
-        run: |
-          LATEST=$(git tag -l 'v*' --sort=-version:refname | head -1)
-          if [ -z "$LATEST" ]; then
-            LATEST=$(git branch -r --list 'origin/v[0-9]*' | sed 's|.*origin/||' | sort -V | tail -1 | tr -d '[:space:]')
-          fi
-          if [ -z "$LATEST" ]; then LATEST="main"; fi
-          echo "<meta http-equiv=\"refresh\" content=\"0; url=./${LATEST}/\">" > _site/index.html
-
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: _site
-
-  deploy:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+      - name: Run docs.yml on main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run docs.yml --repo "$GITHUB_REPOSITORY" --ref main
